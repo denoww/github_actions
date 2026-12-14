@@ -79,7 +79,7 @@ jobs:
 
       - name: QEMU (só build multi-arch)
         if: ${{ inputs.platforms != '' }}
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@v4
 
       - name: Buildx (só build multi-arch)
         if: ${{ inputs.platforms != '' }}
