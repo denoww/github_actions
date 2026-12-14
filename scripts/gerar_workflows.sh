@@ -72,6 +72,12 @@ on:
       tag_key:
         type: string
         default: projetos
+      # Opcional: roda SÓ nesta instância (i-...), que ainda precisa ter a tag. Vazio = todas
+      # as da tag, como sempre. Serve para subir uma máquina nova (ex.: a 1ª t4g) sem
+      # reiniciar as que já atendem.
+      so_instancia:
+        type: string
+        default: ''
       max_attempts:
         type: number
         default: 60
@@ -106,6 +112,7 @@ jobs:
           AWS_REGION: \${{ inputs.aws_region }}
           TAG_KEY: \${{ inputs.tag_key }}
           PROJECT_TOKEN: \${{ inputs.ec2_com_tag }}
+          SO_INSTANCIA: \${{ inputs.so_instancia }}
         run: |
           set -euo pipefail
           aws ec2 describe-instances \\
@@ -121,6 +128,16 @@ jobs:
             | select(\$val | test("(^|,)" + \$tok + "(,|\$)"))
             | .id
           ' instances.json | sort -u | tr '\\n' ' ')
+
+          if [ -n "\$SO_INSTANCIA" ]; then
+            if ! [[ "\$SO_INSTANCIA" =~ ^i-[0-9a-f]{8,17}\$ ]]; then
+              echo "::error::so_instancia inválida: \$SO_INSTANCIA"; exit 1
+            fi
+            case " \$ids " in
+              *" \$SO_INSTANCIA "*) ids="\$SO_INSTANCIA" ;;
+              *) echo "::error::\$SO_INSTANCIA não está running com a tag \$TAG_KEY contendo \$PROJECT_TOKEN"; exit 1 ;;
+            esac
+          fi
 
           echo "Targets: \${ids:-<none>}"
           echo "instance_ids=\${ids}" >> "\$GITHUB_OUTPUT"
