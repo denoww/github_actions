@@ -104,7 +104,12 @@ if ! command -v docker >/dev/null 2>&1; then
 fi
 if ! command -v aws >/dev/null 2>&1; then
   apt-get update -y && apt-get install -y unzip
-  curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o awscliv2.zip
+  # Arquitetura da EC2: x86 (t3) e Graviton (t4g) usam zips diferentes do AWS CLI.
+  case "$(uname -m)" in
+    aarch64|arm64) AWSCLI_ARCH=aarch64 ;;
+    *)             AWSCLI_ARCH=x86_64 ;;
+  esac
+  curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-${AWSCLI_ARCH}.zip" -o awscliv2.zip
   unzip -q awscliv2.zip && ./aws/install
 fi
 systemctl enable --now docker >/dev/null 2>&1 || true
