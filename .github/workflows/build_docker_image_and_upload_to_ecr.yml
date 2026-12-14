@@ -33,6 +33,20 @@ on:
       build_args:
         type: string
         default: ''
+      # Plataformas do build, separadas por vírgula (ex.: `linux/amd64,linux/arm64`).
+      #
+      # Vazio por padrão = o `docker build` de sempre, na arquitetura do runner (amd64):
+      # quem não passa nada continua buildando EXATAMENTE a mesma imagem.
+      #
+      # Preenchido: buildx + QEMU publicam um MANIFEST LIST com todas as plataformas no
+      # SHA e no `latest`; o `docker pull` da EC2 escolhe a arquitetura dela sozinho, o que
+      # permite x86 (t3) e Graviton (t4g) atrás do mesmo `latest` durante a migração.
+      # ☠️ `linux/amd64` é OBRIGATÓRIO na lista enquanto existir EC2 x86 puxando a imagem:
+      # um `latest` só arm64 vira `exec format error` nelas. O step recusa lista sem amd64
+      # e confere o manifest publicado.
+      platforms:
+        type: string
+        default: ''
     secrets:
       AWS_ACCESS_KEY_ID:
         required: true
@@ -63,9 +77,18 @@ jobs:
         id: ecr
         uses: aws-actions/amazon-ecr-login@v2
 
+      - name: QEMU (só build multi-arch)
+        if: ${{ inputs.platforms != '' }}
+        uses: docker/setup-qemu-action@v3
+
+      - name: Buildx (só build multi-arch)
+        if: ${{ inputs.platforms != '' }}
+        uses: docker/setup-buildx-action@v3
+
       - name: Build, tag, and push image to ECR (SHA [+ latest])
         id: build
         env:
+          PLATFORMS: ${{ inputs.platforms }}
           REGISTRY: ${{ steps.ecr.outputs.registry }}
           # ☠️ Por ENV, nunca `${{ inputs.build_args }}` direto no script: expressão
           # interpolada vira texto do shell antes de rodar, e um valor com `$(...)`
@@ -85,13 +108,41 @@ jobs:
           done <<< "$BUILD_ARGS"
           echo "build args: ${#ARGS[@]} item(ns)"
 
-          docker build -f "${{ inputs.dockerfile }}" ${ARGS[@]+"${ARGS[@]}"} -t "$IMAGE_SHA" "${{ inputs.build_context }}"
-          docker push "$IMAGE_SHA"
-          echo "image_sha=$IMAGE_SHA" >> "$GITHUB_OUTPUT"
+          IMAGE_LATEST="$REGISTRY/${{ inputs.ecr_repository }}:latest"
 
-          if [ "${{ inputs.push_latest }}" = "true" ]; then
-            IMAGE_LATEST="$REGISTRY/${{ inputs.ecr_repository }}:latest"
-            docker tag "$IMAGE_SHA" "$IMAGE_LATEST"
-            docker push "$IMAGE_LATEST"
-            echo "image_latest=$IMAGE_LATEST" >> "$GITHUB_OUTPUT"
+          if [ -z "$PLATFORMS" ]; then
+            # Caminho de sempre (default): uma arquitetura, a do runner.
+            docker build -f "${{ inputs.dockerfile }}" ${ARGS[@]+"${ARGS[@]}"} -t "$IMAGE_SHA" "${{ inputs.build_context }}"
+            docker push "$IMAGE_SHA"
+            echo "image_sha=$IMAGE_SHA" >> "$GITHUB_OUTPUT"
+
+            if [ "${{ inputs.push_latest }}" = "true" ]; then
+              docker tag "$IMAGE_SHA" "$IMAGE_LATEST"
+              docker push "$IMAGE_LATEST"
+              echo "image_latest=$IMAGE_LATEST" >> "$GITHUB_OUTPUT"
+            fi
+            exit 0
           fi
+
+          # Multi-arch: ☠️ sem amd64 as EC2 x86 quebram com exec format error.
+          case ",${PLATFORMS// /}," in
+            *,linux/amd64,*) ;;
+            *) echo "::error::platforms='$PLATFORMS' sem linux/amd64 — recusado (EC2 x86 puxam o mesmo latest)"; exit 1 ;;
+          esac
+
+          TAGS=(-t "$IMAGE_SHA")
+          [ "${{ inputs.push_latest }}" = "true" ] && TAGS+=(-t "$IMAGE_LATEST")
+          docker buildx build --platform "${PLATFORMS// /}" --provenance=false \
+            -f "${{ inputs.dockerfile }}" ${ARGS[@]+"${ARGS[@]}"} "${TAGS[@]}" --push "${{ inputs.build_context }}"
+
+          # Confere o que foi publicado: cada plataforma pedida tem de estar no manifest.
+          PUBLICADAS=$(docker buildx imagetools inspect "$IMAGE_SHA" --format '{{range .Manifest.Manifests}}{{.Platform.OS}}/{{.Platform.Architecture}} {{end}}')
+          echo "manifest publicado: $PUBLICADAS"
+          IFS=',' read -ra PEDIDAS <<< "${PLATFORMS// /}"
+          for p in "${PEDIDAS[@]}"; do
+            case " $PUBLICADAS " in *" $p "*) ;; *) echo "::error::plataforma $p ausente no manifest de $IMAGE_SHA"; exit 1 ;; esac
+          done
+
+          echo "image_sha=$IMAGE_SHA" >> "$GITHUB_OUTPUT"
+          [ "${{ inputs.push_latest }}" = "true" ] && echo "image_latest=$IMAGE_LATEST" >> "$GITHUB_OUTPUT"
+          exit 0
