@@ -83,7 +83,7 @@ jobs:
 
       - name: Buildx (só build multi-arch)
         if: ${{ inputs.platforms != '' }}
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Build, tag, and push image to ECR (SHA [+ latest])
         id: build
